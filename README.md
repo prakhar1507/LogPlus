@@ -73,16 +73,4 @@ your pipeline finds them.
 pytest
 ```
 
-## Notes
-- All data is synthetic. A script plays the role of users; no real payments or orders exist.
-- About 0.5% of lines are malformed on purpose, to exercise the parser and the rejected table.
-- A small background error rate (1%) keeps the baseline realistic; anomaly detection
-  needs normal noise to measure against.
-- Keep timestamps in UTC everywhere.
-- Live logs use local time for the daily traffic wave; backfill uses UTC. Both are only shape,
-  not data you should rely on.
 
-## Next steps
-1. Verify the services and the logs (Day 1-2).
-2. Build `ingestion/`: offset tracking, parsing, partitioned Parquet, rejected lines (Day 4-5).
-3. Add DuckDB queries and parser tests (Day 6-7).
