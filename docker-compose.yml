@@ -1,0 +1,36 @@
+services:
+  payments:
+    build: ./services
+    environment:
+      SERVICE_NAME: payments
+      LOG_PATH: /logs/payments.log
+    volumes:
+      - ./logs:/logs
+    ports:
+      - "8002:8000"
+
+  orders:
+    build: ./services
+    environment:
+      SERVICE_NAME: orders
+      DOWNSTREAM_URL: http://payments:8000
+      LOG_PATH: /logs/orders.log
+    volumes:
+      - ./logs:/logs
+    ports:
+      - "8001:8000"
+    depends_on:
+      - payments
+
+  gateway:
+    build: ./services
+    environment:
+      SERVICE_NAME: gateway
+      DOWNSTREAM_URL: http://orders:8000
+      LOG_PATH: /logs/gateway.log
+    volumes:
+      - ./logs:/logs
+    ports:
+      - "8000:8000"
+    depends_on:
+      - orders

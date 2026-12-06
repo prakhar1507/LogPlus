@@ -1,0 +1,5 @@
+# For running the project locally (no Docker) and the tests
+fastapi
+uvicorn[standard]
+httpx
+pytest

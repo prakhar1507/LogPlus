@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+logs/
+data/
+bronze/
+*.duckdb
+*.parquet
+.pytest_cache/
+.dagster/
+target/
