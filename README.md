@@ -4,9 +4,10 @@ A smoke detector for software. Demo services write logs, a pipeline turns them i
 clean metrics, detects abnormal error rates, groups them into incidents, and shows
 everything on a live dashboard.
 
-This starter contains **Week 1, step 1**: the demo services, a traffic generator,
-a historical-log generator, and smoke tests. The ingestion job, dbt models,
-orchestration, and dashboard come next (folders are ready and empty).
+**Current status — Week 1 complete:** Demo services, live/historical load generators,
+incremental Bronze Parquet ingestion (byte-offset tracking, dead-letter quarantine,
+atomic writes), DuckDB exploration queries, and 17 `pytest` tests. Next up: Week 2
+(dbt Silver/Gold models, anomaly & incident detection, and Dagster orchestration).
 
 ## Folder layout
 ```
@@ -14,13 +15,14 @@ logpulse/
   services/        demo FastAPI app (run as gateway, orders, payments)
   loadgen/         loadgen.py (live traffic) and backfill.py (historical logs)
   scripts/         PowerShell helpers: run_local, stop_local, chaos
-  tests/           pytest smoke tests
-  ingestion/       (next) read logs -> Parquet
+  tests/           pytest smoke & Bronze ingestion tests (17 passing)
+  ingestion/       byte-offset reader, JSON parser, partitioned Parquet writer, DuckDB explorer
   dbt_project/     (next) silver and gold models
   orchestration/   (next) Dagster
   dashboard/       (next) Streamlit
   docs/            diagrams, screenshots, demo GIF
   logs/            created at runtime (git-ignored)
+  data/            Bronze Parquet & offset checkpoints (git-ignored)
 ```
 
 ## Quick start (Windows, no Docker, lightest on RAM)
@@ -60,18 +62,31 @@ above is recommended for day-to-day work.
 Expected: ERROR lines in `logs\payments.log`, WARN lines in `logs\orders.log`,
 and failure statuses (502) in `logs\gateway.log`.
 
-## Generate history fast
+## Generate history fast & ingest to Bronze Parquet
 ```powershell
 python loadgen\backfill.py --days 2 --rpm 120 --incidents 3 --out logs\backfill
+python -m ingestion.ingest --log-dir logs\backfill --out-dir data\bronze --state-file data\state\backfill_offsets.json
+python -m ingestion.explore_bronze --bronze-dir data\bronze
 ```
-Creates 2 days of logs in seconds (about 600k lines) and saves the hidden
-incidents in `logs\backfill\incidents_truth.json`, so you can later check that
-your pipeline finds them.
+For live logs from `run_local.ps1` (runs once, or add `--interval 10` for micro-batch loop):
+```powershell
+python -m ingestion.ingest --log-dir logs --out-dir data\bronze --state-file data\state\offsets.json
+```
+
+### Measured Week 1 Benchmark (Local Windows i5, 8 GB RAM)
+- **Backfill ingestion:** `611,832` lines across 3 services ingested in `31.32 s` (`19,537 lines/s`)
+- **Bronze output:** `608,775` valid rows across `49` UTC `(dt, hr)` partitions (`147` Parquet files)
+- **Dead-letter quarantine:** `3,057` malformed lines (`0.50%`) routed to `data/bronze/rejected_logs/`
+- **Idempotency check:** Re-running ingestion with no new lines read `0` lines in `0.02 s`
+- **DuckDB over Bronze Parquet:** Summary query `252 ms`; per-service error rate & p95 latency breakdown `185 ms`
 
 ## Tests
 ```powershell
-pytest
+pytest -v
 ```
+Currently **17 tests** passing (service smoke tests + parser validation, UTC normalization,
+dead-letter routing, partial-line safety, truncation/rotation reset, atomic offsets, and
+end-to-end Parquet partitioning + idempotency).
 
 ## Notes
 - All data is synthetic. A script plays the role of users; no real payments or orders exist.
@@ -82,7 +97,7 @@ pytest
 - Live logs use local time for the daily traffic wave; backfill uses UTC. Both are only shape,
   not data you should rely on.
 
-## Next steps
-1. Verify the services and the logs (Day 1-2).
-2. Build `ingestion/`: offset tracking, parsing, partitioned Parquet, rejected lines (Day 4-5).
-3. Add DuckDB queries and parser tests (Day 6-7).
+## Next steps (Week 2)
+1. Build `dbt_project/` Silver models (`stg_logs`, `error_fingerprints`) + dbt data quality tests.
+2. Build Gold models (`service_metrics_1m` incremental, `anomalies` 30m rolling mean + 3σ for error rate & p95 latency, correlated `incidents`) and evaluate against `incidents_truth.json`.
+3. Add `orchestration/` Dagster 1-minute schedule + `pipeline_runs` Ops table.
