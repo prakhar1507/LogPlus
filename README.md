@@ -88,14 +88,6 @@ Currently **17 tests** passing (service smoke tests + parser validation, UTC nor
 dead-letter routing, partial-line safety, truncation/rotation reset, atomic offsets, and
 end-to-end Parquet partitioning + idempotency).
 
-## Notes
-- All data is synthetic. A script plays the role of users; no real payments or orders exist.
-- About 0.5% of lines are malformed on purpose, to exercise the parser and the rejected table.
-- A small background error rate (1%) keeps the baseline realistic; anomaly detection
-  needs normal noise to measure against.
-- Keep timestamps in UTC everywhere.
-- Live logs use local time for the daily traffic wave; backfill uses UTC. Both are only shape,
-  not data you should rely on.
 
 ## Next steps (Week 2)
 1. Build `dbt_project/` Silver models (`stg_logs`, `error_fingerprints`) + dbt data quality tests.
