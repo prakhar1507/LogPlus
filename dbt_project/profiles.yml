@@ -1,0 +1,9 @@
+logpulse:
+  target: dev
+  outputs:
+    dev:
+      type: duckdb
+      path: "{{ env_var('LOGPULSE_DUCKDB_PATH', '../data/logpulse.duckdb') }}"
+      threads: 1
+      settings:
+        TimeZone: "UTC"

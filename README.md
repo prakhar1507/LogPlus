@@ -4,10 +4,11 @@ A smoke detector for software. Demo services write logs, a pipeline turns them i
 clean metrics, detects abnormal error rates, groups them into incidents, and shows
 everything on a live dashboard.
 
-**Current status — Week 1 complete:** Demo services, live/historical load generators,
-incremental Bronze Parquet ingestion (byte-offset tracking, dead-letter quarantine,
-atomic writes), DuckDB exploration queries, and 17 `pytest` tests. Next up: Week 2
-(dbt Silver/Gold models, anomaly & incident detection, and Dagster orchestration).
+**Current status — Week 2 complete:** Demo services, live/historical load generators,
+incremental Bronze Parquet ingestion, DuckDB + dbt Silver/Gold models (incremental
+1-minute metrics, two-pass 3σ anomaly detection, correlated root-cause incidents),
+Dagster 1-minute orchestration with `ops.pipeline_runs`, and 20 `pytest` + 34 dbt tests.
+Next up: Week 3 (Streamlit live dashboard, Discord webhook alerts, and GitHub Actions CI).
 
 ## Folder layout
 ```
@@ -15,10 +16,10 @@ logpulse/
   services/        demo FastAPI app (run as gateway, orders, payments)
   loadgen/         loadgen.py (live traffic) and backfill.py (historical logs)
   scripts/         PowerShell helpers: run_local, stop_local, chaos
-  tests/           pytest smoke & Bronze ingestion tests (17 passing)
+  tests/           pytest smoke, Bronze ingestion, Gold dbt & Dagster tests (20 passing)
   ingestion/       byte-offset reader, JSON parser, partitioned Parquet writer, DuckDB explorer
-  dbt_project/     (next) silver and gold models
-  orchestration/   (next) Dagster
+  dbt_project/     Silver (stg_logs, error_fingerprints) & Gold (service_metrics_1m, anomalies, incidents)
+  orchestration/   Dagster 1-minute schedule + ops.pipeline_runs logger
   dashboard/       (next) Streamlit
   docs/            diagrams, screenshots, demo GIF
   logs/            created at runtime (git-ignored)
@@ -80,16 +81,33 @@ python -m ingestion.ingest --log-dir logs --out-dir data\bronze --state-file dat
 - **Idempotency check:** Re-running ingestion with no new lines read `0` lines in `0.02 s`
 - **DuckDB over Bronze Parquet:** Summary query `252 ms`; per-service error rate & p95 latency breakdown `185 ms`
 
+## Run dbt Silver & Gold Models + Evaluate Ground Truth
+```powershell
+cd dbt_project
+dbt build --profiles-dir . --project-dir .
+cd ..
+python -m ingestion.eval_truth --duckdb data\logpulse.duckdb --truth logs\backfill\incidents_truth.json
+```
+
+## Run Dagster Orchestration (1-Minute Schedule)
+```powershell
+dagster dev -m orchestration.definitions
+```
+Runs `bronze_logs` -> `dbt_analytics` -> `pipeline_run_log` sequentially every minute and records each run in DuckDB `ops.pipeline_runs`.
+
+### Measured Week 2 Benchmark (Local Windows i5, 8 GB RAM)
+- **dbt build (608,775 Bronze rows):** `5` models + `34` data tests (`39/39` PASS, `0` errors) in `5.37 s`
+- **Ground-truth evaluation (`incidents_truth.json`):** `3/3` hidden outages caught — **100.0% precision**, **100.0% recall**, **0.0 min** average detection delay, `0` false positives across 2 days
+- **Dagster end-to-end job (`logpulse_pipeline_job`):** `bronze_logs` -> `dbt_analytics` -> `ops.pipeline_runs` completed in `31.36 s`
+
 ## Tests
 ```powershell
 pytest -v
 ```
-Currently **17 tests** passing (service smoke tests + parser validation, UTC normalization,
-dead-letter routing, partial-line safety, truncation/rotation reset, atomic offsets, and
-end-to-end Parquet partitioning + idempotency).
+Currently **20 tests** passing (service smoke tests, Bronze parser/offsets/idempotency, synthetic Gold dbt incident state-machine & correlation tests, and Dagster orchestration tests).
 
 
-## Next steps (Week 2)
-1. Build `dbt_project/` Silver models (`stg_logs`, `error_fingerprints`) + dbt data quality tests.
-2. Build Gold models (`service_metrics_1m` incremental, `anomalies` 30m rolling mean + 3σ for error rate & p95 latency, correlated `incidents`) and evaluate against `incidents_truth.json`.
-3. Add `orchestration/` Dagster 1-minute schedule + `pipeline_runs` Ops table.
+## Next steps (Week 3)
+1. Build `dashboard/` Streamlit live dashboard (10s auto-refresh, DuckDB `read_only=True`).
+2. Add Discord webhook alerting (`alert_log` deduplication) + console fallback.
+3. Add GitHub Actions CI (`pytest` + `dbt build` checks), chaos runs, and demo GIF.

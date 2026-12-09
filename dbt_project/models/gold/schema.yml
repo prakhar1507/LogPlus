@@ -1,0 +1,59 @@
+version: 2
+
+models:
+  - name: service_metrics_1m
+    description: "Incremental 1-minute per-service health scorecard (completed minutes only)."
+    columns:
+      - name: service
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["gateway", "orders", "payments"]
+      - name: minute_ts
+        tests:
+          - not_null
+      - name: request_count
+        tests:
+          - not_null
+      - name: error_rate
+        tests:
+          - not_null
+      - name: p95_latency_ms
+        tests:
+          - not_null
+
+  - name: anomalies
+    description: "30-minute rolling mean + 3-sigma anomaly flags for error_rate and p95_latency_ms."
+    columns:
+      - name: service
+        tests:
+          - not_null
+      - name: minute_ts
+        tests:
+          - not_null
+      - name: is_anomaly
+        tests:
+          - not_null
+
+  - name: incidents
+    description: "Correlated incidents (3m open / 5m close) with root_service, severity, and top_fingerprint."
+    columns:
+      - name: incident_id
+        tests:
+          - not_null
+          - unique
+      - name: status
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["OPEN", "CLOSED"]
+      - name: root_service
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["gateway", "orders", "payments"]
+      - name: severity
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["SEV-1", "SEV-2", "SEV-3"]
