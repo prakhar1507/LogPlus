@@ -9,4 +9,6 @@ bronze/
 *.parquet
 .pytest_cache/
 .dagster/
+.tmp_dagster_home_*/
 target/
+.user.yml

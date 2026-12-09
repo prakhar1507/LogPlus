@@ -1,0 +1,54 @@
+version: 2
+
+models:
+  - name: stg_logs
+    description: "Cleaned, UTC-normalized, deduplicated Silver log events."
+    columns:
+      - name: log_id
+        tests:
+          - not_null
+          - unique
+      - name: ts
+        tests:
+          - not_null
+      - name: minute_ts
+        tests:
+          - not_null
+      - name: service
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["gateway", "orders", "payments"]
+      - name: level
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["INFO", "WARN", "ERROR", "DEBUG", "WARNING", "CRITICAL"]
+      - name: status
+        tests:
+          - not_null
+      - name: latency_ms
+        tests:
+          - not_null
+      - name: trace_id
+        tests:
+          - not_null
+
+  - name: error_fingerprints
+    description: "Error events (status >= 500) with variable IDs stripped into stable templates."
+    columns:
+      - name: fingerprint_id
+        tests:
+          - not_null
+      - name: template
+        tests:
+          - not_null
+      - name: service
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["gateway", "orders", "payments"]
+      - name: log_id
+        tests:
+          - not_null
+          - unique

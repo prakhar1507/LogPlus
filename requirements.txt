@@ -6,3 +6,7 @@ pytest
 pyarrow
 duckdb
 tzdata
+dbt-core
+dbt-duckdb
+dagster
+dagster-webserver
