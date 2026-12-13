@@ -34,7 +34,8 @@ jobs:
         run: |
           python simulator/historical_logs.py --days 0.05 --rpm 60 --incidents 1 --out logs/ci_backfill
           python -m ingestion.ingest_logs --log-dir logs/ci_backfill --out-dir data/ci_bronze --state-file data/ci_state/offsets.json
+          cd transforms
           LOGPULSE_DUCKDB_PATH="../data/ci_logpulse.duckdb" dbt build \
-            --project-dir transforms \
-            --profiles-dir transforms \
+            --project-dir . \
+            --profiles-dir . \
             --vars '{"bronze_raw_glob": "../data/ci_bronze/raw_logs/**/*.parquet"}'
