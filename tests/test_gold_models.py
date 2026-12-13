@@ -11,12 +11,11 @@ from pathlib import Path
 import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
-import pytest
 
-from ingestion.ingest import RAW_LOGS_SCHEMA
+from ingestion.ingest_logs import RAW_LOGS_SCHEMA
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DBT_DIR = REPO_ROOT / "dbt_project"
+DBT_DIR = REPO_ROOT / "transforms"
 
 
 def _dbt_exe() -> str:

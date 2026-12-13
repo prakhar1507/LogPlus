@@ -8,9 +8,8 @@ from pathlib import Path
 import duckdb
 import pytest
 
-from ingestion.ingest import ingest_once
-from ingestion.offsets import load_offsets, read_new_lines, save_offsets
-from ingestion.parser import parse_line
+from ingestion.ingest_logs import ingest_once, load_offsets, read_new_lines, save_offsets
+from ingestion.log_validator import parse_line
 
 
 def _sample_record(**overrides) -> dict:

@@ -1,25 +1,54 @@
 # LogPulse
 
-A smoke detector for software. Demo services write logs, a pipeline turns them into
-clean metrics, detects abnormal error rates, groups them into incidents, and shows
-everything on a live dashboard.
+[![LogPulse CI](https://github.com/prakhar1507/LogPlus/actions/workflows/ci.yml/badge.svg)](https://github.com/prakhar1507/LogPlus/actions/workflows/ci.yml)
 
-**Current status — Week 2 complete:** Demo services, live/historical load generators,
-incremental Bronze Parquet ingestion, DuckDB + dbt Silver/Gold models (incremental
-1-minute metrics, two-pass 3σ anomaly detection, correlated root-cause incidents),
-Dagster 1-minute orchestration with `ops.pipeline_runs`, and 20 `pytest` + 34 dbt tests.
-Next up: Week 3 (Streamlit live dashboard, Discord webhook alerts, and GitHub Actions CI).
+A smoke detector for software. Demo services write logs, a pipeline turns them into
+clean metrics, detects abnormal error rates & latency spikes, groups cascading failures
+into root-cause incidents, dispatches idempotent Discord alerts, and shows everything
+on a live Dual-Lens dashboard.
+
+**Current status — Week 3 complete:** Demo services, live/historical load generators,
+incremental Bronze Parquet ingestion, DuckDB + dbt Silver/Gold models, Dagster 1-minute
+orchestration (`ops.pipeline_runs`), idempotent Discord webhook alerting (`ops.alert_log`),
+Dual-Lens Streamlit live dashboard, GitHub Actions CI (`ruff` + `pytest` + `dbt build`),
+and **27 `pytest` + 34 `dbt` tests** passing.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    LG["live_traffic.py / historical_logs.py"] --> GW["gateway (:8000) -> orders (:8001) -> payments (:8002)"]
+    GW --> LOGS["logs/*.log (JSONL + 0.5% malformed)"]
+    LOGS --> ING["ingestion/ingest_logs.py\n(byte-offset tracked)"]
+    ING -->|valid| RAW["Bronze: raw_logs\n(dt/hr Parquet)"]
+    ING -->|malformed| REJ["Bronze: rejected_logs\n(dead-letter Parquet)"]
+    RAW --> STG["Silver: stg_logs + error_fingerprints"]
+    STG --> M1M["Gold: service_metrics_1m\n(incremental completed mins)"]
+    M1M --> ANOM["Gold: anomalies\n(two-pass 30m mean + 3σ)"]
+    ANOM --> INC["Gold: incidents\n(3m open / 5m close, root_service)"]
+    STG --> INC
+    DAG["Dagster 1m Schedule\n(sequential job)"] -.-> ING
+    DAG -.-> STG
+    DAG --> OPS["ops.pipeline_runs & ops.alert_log"]
+    INC --> HOOK["alerting/discord_alerts.py\n(Discord webhook / console)"]
+    M1M -->|read_only=True, 10s| UI["dashboard/app.py\n(Dual-Lens Streamlit)"]
+    INC -->|read_only=True| UI
+    OPS -->|read_only=True| UI
+```
 
 ## Folder layout
 ```
 logpulse/
   services/        demo FastAPI app (run as gateway, orders, payments)
-  loadgen/         loadgen.py (live traffic) and backfill.py (historical logs)
-  scripts/         PowerShell helpers: run_local, stop_local, chaos
-  tests/           pytest smoke, Bronze ingestion, Gold dbt & Dagster tests (20 passing)
-  ingestion/       byte-offset reader, JSON parser, partitioned Parquet writer, DuckDB explorer
-  dbt_project/     Silver (stg_logs, error_fingerprints) & Gold (service_metrics_1m, anomalies, incidents)
-  orchestration/   Dagster 1-minute schedule + ops.pipeline_runs logger
+  simulator/       live_traffic.py (live traffic) and historical_logs.py (historical logs)
+  scripts/         PowerShell helpers (run_local, stop_local, chaos) & check_accuracy.py
+  tests/           pytest suite (27 passing: services, ingestion, Gold dbt, Dagster, alerting, dashboard)
+  ingestion/       log_validator.py (Pydantic validation) & ingest_logs.py (byte-offset Parquet writer)
+  transforms/      Silver (stg_logs, error_fingerprints) & Gold (service_metrics_1m, anomalies, incidents)
+  orchestration/   Dagster 1-minute schedule, ops.pipeline_runs logger & alert dispatch
+  alerting/        idempotent Discord webhook alerts + ops.alert_log + console fallback
+  dashboard/       Dual-Lens Streamlit live dashboard (App Health + Pipeline Ops)
+  .github/         GitHub Actions CI (ruff + pytest + synthetic backfill & dbt build)
   dashboard/       (next) Streamlit
   docs/            diagrams, screenshots, demo GIF
   logs/            created at runtime (git-ignored)
@@ -35,7 +64,7 @@ pip install -r requirements.txt
 
 .\scripts\run_local.ps1                 # starts gateway, orders, payments
 $env:BASE_RPS = 100                     # in a second terminal (venv active)
-python loadgen\loadgen.py               # starts traffic
+python simulator\live_traffic.py          # starts traffic
 ```
 If PowerShell blocks the activate script, run once:
 `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`
@@ -65,13 +94,12 @@ and failure statuses (502) in `logs\gateway.log`.
 
 ## Generate history fast & ingest to Bronze Parquet
 ```powershell
-python loadgen\backfill.py --days 2 --rpm 120 --incidents 3 --out logs\backfill
-python -m ingestion.ingest --log-dir logs\backfill --out-dir data\bronze --state-file data\state\backfill_offsets.json
-python -m ingestion.explore_bronze --bronze-dir data\bronze
+python simulator\historical_logs.py --days 2 --rpm 120 --incidents 3 --out logs\backfill
+python -m ingestion.ingest_logs --log-dir logs\backfill --out-dir data\bronze --state-file data\state\backfill_offsets.json
 ```
 For live logs from `run_local.ps1` (runs once, or add `--interval 10` for micro-batch loop):
 ```powershell
-python -m ingestion.ingest --log-dir logs --out-dir data\bronze --state-file data\state\offsets.json
+python -m ingestion.ingest_logs --log-dir logs --out-dir data\bronze --state-file data\state\offsets.json
 ```
 
 ### Measured Week 1 Benchmark (Local Windows i5, 8 GB RAM)
@@ -83,31 +111,80 @@ python -m ingestion.ingest --log-dir logs --out-dir data\bronze --state-file dat
 
 ## Run dbt Silver & Gold Models + Evaluate Ground Truth
 ```powershell
-cd dbt_project
+cd transforms
 dbt build --profiles-dir . --project-dir .
 cd ..
-python -m ingestion.eval_truth --duckdb data\logpulse.duckdb --truth logs\backfill\incidents_truth.json
+python scripts\check_accuracy.py --duckdb data\logpulse.duckdb --truth logs\backfill\incidents_truth.json
 ```
 
 ## Run Dagster Orchestration (1-Minute Schedule)
 ```powershell
-dagster dev -m orchestration.definitions
+dagster dev -m orchestration.pipeline_schedule
 ```
-Runs `bronze_logs` -> `dbt_analytics` -> `pipeline_run_log` sequentially every minute and records each run in DuckDB `ops.pipeline_runs`.
+Runs `bronze_logs` -> `dbt_analytics` -> `pipeline_run_log` (including Discord/console alert dispatch) sequentially every minute and records each run in DuckDB `ops.pipeline_runs` and `ops.alert_log`.
 
-### Measured Week 2 Benchmark (Local Windows i5, 8 GB RAM)
+## Run the Dual-Lens Live Dashboard & Discord Alerts
+```powershell
+# Optional: copy .env.example to .env and set DISCORD_WEBHOOK_URL for live Discord embeds
+streamlit run dashboard/app.py
+```
+- **Left Pane (2/3):** App Observability — 4 KPI cards, 30-min Error Rate / p95 Latency chart with `3σ` threshold, and Active/Recent Incidents.
+- **Right Pane (1/3):** Service Health Chain (`gateway -> orders -> payments`) and Data Pipeline Health (`Last Run Age`, `dbt Tests`, `Rows Logged`, `Rejected Lines %`, `Discord Alerts`).
+
+## Live Demo Runbook (End-to-End Local Traffic)
+Run these in separate PowerShell terminals inside `D:\logpulse\logpulse` (with `.\.venv\Scripts\Activate.ps1`):
+
+1. **Terminal 1 — Start Demo Services & Live Traffic:**
+   ```powershell
+   .\scripts\run_local.ps1
+   $env:BASE_RPS = 10
+   python simulator\live_traffic.py
+   ```
+2. **Terminal 2 — Start Dagster Autopilot (1-Minute Schedule):**
+   ```powershell
+   dagster dev -m orchestration.pipeline_schedule
+   ```
+   *(Wait ~2 minutes for the first completed live minute to be ingested and built.)*
+3. **Terminal 3 — Open Live Dual-Lens Dashboard:**
+   ```powershell
+   streamlit run dashboard/app.py
+   ```
+   Open `http://localhost:8501` in your browser (auto-refreshes every 10 seconds).
+4. **Terminal 4 (Optional) — Inject Live Chaos & Recover:**
+   ```powershell
+   .\scripts\chaos.ps1 -Service payments -ErrorRate 0.4    # hard failure (watch SEV-1 + alert)
+   .\scripts\chaos.ps1 -Service payments -LatencyMs 2000   # grey failure (p95 latency spike)
+   .\scripts\chaos.ps1 -Service payments -Reset            # recover (auto-closes after 5 quiet mins)
+   ```
+5. **Clean Shutdown:** Press `Ctrl+C` in Terminals 1–3, then run `.\scripts\stop_local.ps1`.
+
+## Data Dictionary
+| Layer | Dataset / Table | Description |
+| :--- | :--- | :--- |
+| **Bronze** | `data/bronze/raw_logs/` | Valid JSON log events partitioned by UTC `(dt, hr)` in Snappy Parquet |
+| **Bronze** | `data/bronze/rejected_logs/` | Dead-letter quarantine (`raw_line`, `source_file`, `byte_offset`, `error_reason`) |
+| **Silver** | `main_silver.stg_logs` | Typed, UTC-normalized, deduplicated (`trace_id, service, ts`) log events |
+| **Silver** | `main_silver.error_fingerprints` | `status >= 500` errors with variable IDs stripped into stable templates |
+| **Gold** | `main_gold.service_metrics_1m` | Incremental 1-min per-service metrics (`request_count`, `error_rate`, `own_error_count`, `p95_latency_ms`) |
+| **Gold** | `main_gold.anomalies` | Two-pass 30-min rolling `mean + 3σ` flags for error bursts & latency spikes |
+| **Gold** | `main_gold.incidents` | Correlated `3m open / 5m close` incidents with `root_service`, `severity`, `top_fingerprint` |
+| **Ops** | `ops.pipeline_runs` | Per-run orchestration telemetry (`duration_sec`, `rows_processed`, `rejected_pct`, `dbt_tests_passed`) |
+| **Ops** | `ops.alert_log` | Idempotent alert ledger (`incident_id`, `event_type`, `channel`, `status`) |
+
+### Measured Benchmarks (Local Windows i5, 8 GB RAM)
+- **Backfill ingestion:** `611,832` lines across 3 services ingested in `31.32 s` (`19,537 lines/s`), `0.50%` malformed quarantined
 - **dbt build (608,775 Bronze rows):** `5` models + `34` data tests (`39/39` PASS, `0` errors) in `5.37 s`
 - **Ground-truth evaluation (`incidents_truth.json`):** `3/3` hidden outages caught — **100.0% precision**, **100.0% recall**, **0.0 min** average detection delay, `0` false positives across 2 days
 - **Dagster end-to-end job (`logpulse_pipeline_job`):** `bronze_logs` -> `dbt_analytics` -> `ops.pipeline_runs` completed in `31.36 s`
+- **Lint & Tests:** `ruff check .` (0 errors), `pytest -v` (**27 passed**)
 
-## Tests
+## Tests & Lint
 ```powershell
+ruff check .
 pytest -v
 ```
-Currently **20 tests** passing (service smoke tests, Bronze parser/offsets/idempotency, synthetic Gold dbt incident state-machine & correlation tests, and Dagster orchestration tests).
 
-
-## Next steps (Week 3)
-1. Build `dashboard/` Streamlit live dashboard (10s auto-refresh, DuckDB `read_only=True`).
-2. Add Discord webhook alerting (`alert_log` deduplication) + console fallback.
-3. Add GitHub Actions CI (`pytest` + `dbt build` checks), chaos runs, and demo GIF.
+## Production Scale-Up (Stretch Goals)
+- Replace `ingestion/` file tailing with **Redpanda / Kafka** behind the same parser/writer boundary.
+- Swap local `data/bronze/` Parquet storage for **S3 / MinIO**.
+- Swap DuckDB serving layer for **ClickHouse** when scaling to tens of thousands of events/sec.

@@ -4,7 +4,7 @@ Writes the same JSON line format as the live services, with timestamps in the
 past, and saves the planned incidents to incidents_truth.json so you can check
 whether your pipeline finds them.
 
-Usage:  python loadgen\\backfill.py --days 2 --rpm 120 --incidents 3 --out logs\\backfill
+Usage:  python simulator\\historical_logs.py --days 2 --rpm 120 --incidents 3 --out logs\\backfill
 """
 import argparse
 import json

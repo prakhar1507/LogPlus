@@ -9,6 +9,8 @@ bronze/
 *.parquet
 .pytest_cache/
 .dagster/
-.tmp_dagster_home_*/
+.tmp_dagster_home*
+.ruff_cache/
 target/
+transforms/.user.yml
 .user.yml
