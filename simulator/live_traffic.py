@@ -6,7 +6,7 @@ lines. BASE_RPS=100 therefore gives roughly 300 log events per second at peak.
 With PATTERN=1 (default) the rate follows a daily wave (quiet at night, busiest
 mid-afternoon) and has short random bursts. Set PATTERN=0 for a flat rate.
 
-Usage (PowerShell):  $env:BASE_RPS=100; python loadgen\\loadgen.py
+Usage (PowerShell):  $env:BASE_RPS=100; python simulator\\live_traffic.py
 """
 import asyncio
 import math

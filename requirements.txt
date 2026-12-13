@@ -10,3 +10,5 @@ dbt-core
 dbt-duckdb
 dagster
 dagster-webserver
+streamlit
+ruff

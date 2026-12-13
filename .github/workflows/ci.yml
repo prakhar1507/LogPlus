@@ -1,0 +1,40 @@
+name: LogPulse CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint-test-dbt:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Lint with Ruff
+        run: ruff check .
+
+      - name: Run pytest suite
+        run: pytest -v
+
+      - name: Smoke-test backfill + Bronze ingest + dbt build
+        run: |
+          python simulator/historical_logs.py --days 0.05 --rpm 60 --incidents 1 --out logs/ci_backfill
+          python -m ingestion.ingest_logs --log-dir logs/ci_backfill --out-dir data/ci_bronze --state-file data/ci_state/offsets.json
+          LOGPULSE_DUCKDB_PATH="../data/ci_logpulse.duckdb" dbt build \
+            --project-dir transforms \
+            --profiles-dir transforms \
+            --vars '{"bronze_raw_glob": "../data/ci_bronze/raw_logs/**/*.parquet"}'

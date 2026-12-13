@@ -1,10 +1,10 @@
-"""Evaluate Gold incidents against loadgen/backfill.py's incidents_truth.json.
+"""Evaluate Gold incidents against simulator/historical_logs.py's incidents_truth.json.
 
 Measures precision, recall, F1, and detection delay (in minutes) on the
 2-day historical backfill dataset.
 
 Usage:
-    python -m ingestion.eval_truth --duckdb data/logpulse.duckdb --truth logs/backfill/incidents_truth.json
+    python scripts/check_accuracy.py --duckdb data/logpulse.duckdb --truth logs/backfill/incidents_truth.json
 """
 from __future__ import annotations
 

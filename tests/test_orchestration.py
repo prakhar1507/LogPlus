@@ -6,8 +6,12 @@ from pathlib import Path
 
 import duckdb
 
-from orchestration.definitions import defs, logpulse_1m_schedule, logpulse_pipeline_job
-from orchestration.ops_db import record_pipeline_run
+from orchestration.pipeline_schedule import (
+    defs,
+    logpulse_1m_schedule,
+    logpulse_pipeline_job,
+    record_pipeline_run,
+)
 
 
 def test_dagster_definitions_load_cleanly():

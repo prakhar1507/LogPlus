@@ -1,12 +1,11 @@
-"""Dagster definitions for LogPulse micro-batch orchestration.
+"""Dagster definitions and ops.pipeline_runs logging for LogPulse.
 
 Runs a single sequential asset job on a 1-minute schedule:
-  1. bronze_logs     -> incremental byte-offset ingestion to Bronze Parquet
-  2. dbt_analytics   -> dbt build (Silver + Gold models & all data-quality tests)
-  3. pipeline_run_log -> records run metrics into DuckDB ops.pipeline_runs
+  1. bronze_logs      -> incremental byte-offset ingestion to Bronze Parquet
+  2. dbt_analytics    -> dbt build (Silver + Gold models & all data-quality tests)
+  3. pipeline_run_log -> records run metrics in ops.pipeline_runs & dispatches alerts
 
-Sequential execution + max_concurrent=1 guarantees DuckDB never hits
-concurrent write-lock conflicts on Windows.
+Sequential execution guarantees DuckDB never hits concurrent write-lock conflicts.
 """
 import json
 import os
@@ -16,25 +15,85 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+import duckdb
 from dagster import (
     AssetExecutionContext,
     DefaultScheduleStatus,
+    Definitions,
     ScheduleDefinition,
     asset,
     define_asset_job,
-    Definitions,
 )
 
-from ingestion.ingest import ingest_once
-from orchestration.ops_db import record_pipeline_run
+from alerting.discord_alerts import dispatch_alerts
+from ingestion.ingest_logs import ingest_once
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DBT_DIR = REPO_ROOT / "dbt_project"
+DBT_DIR = REPO_ROOT / "transforms"
 
 
 def _dbt_executable() -> str:
     candidate = Path(sys.executable).with_name("dbt.exe" if os.name == "nt" else "dbt")
     return str(candidate) if candidate.exists() else "dbt"
+
+
+def record_pipeline_run(
+    duckdb_path: Path,
+    run_id: str,
+    started_at: datetime,
+    finished_at: datetime,
+    duration_sec: float,
+    rows_processed: int,
+    rows_rejected: int,
+    dbt_tests_passed: bool,
+    status: str,
+) -> None:
+    """Create ops.pipeline_runs if needed and insert one run summary row."""
+    duckdb_path.parent.mkdir(parents=True, exist_ok=True)
+    total = rows_processed + rows_rejected
+    rejected_pct = round((rows_rejected / total * 100.0), 4) if total > 0 else 0.0
+
+    con = duckdb.connect(str(duckdb_path))
+    try:
+        con.execute("CREATE SCHEMA IF NOT EXISTS ops")
+        con.execute(
+            """
+            CREATE TABLE IF NOT EXISTS ops.pipeline_runs (
+                run_id VARCHAR PRIMARY KEY,
+                started_at TIMESTAMPTZ,
+                finished_at TIMESTAMPTZ,
+                duration_sec DOUBLE,
+                rows_processed BIGINT,
+                rows_rejected BIGINT,
+                rejected_pct DOUBLE,
+                dbt_tests_passed BOOLEAN,
+                status VARCHAR
+            )
+            """
+        )
+        con.execute(
+            """
+            INSERT OR REPLACE INTO ops.pipeline_runs (
+                run_id, started_at, finished_at, duration_sec,
+                rows_processed, rows_rejected, rejected_pct,
+                dbt_tests_passed, status
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                run_id,
+                started_at,
+                finished_at,
+                round(duration_sec, 3),
+                rows_processed,
+                rows_rejected,
+                rejected_pct,
+                dbt_tests_passed,
+                status,
+            ],
+        )
+    finally:
+        con.close()
 
 
 @asset(group_name="logpulse")
@@ -109,7 +168,7 @@ def dbt_analytics(context: AssetExecutionContext, bronze_logs: dict) -> dict:
 
 @asset(group_name="logpulse")
 def pipeline_run_log(context: AssetExecutionContext, dbt_analytics: dict) -> dict:
-    """Persist run health metrics into DuckDB ops.pipeline_runs."""
+    """Persist run health metrics into DuckDB ops.pipeline_runs and dispatch alerts."""
     finished_at = datetime.now(timezone.utc)
     started_at = datetime.fromisoformat(dbt_analytics["started_at"])
     duration_sec = (finished_at - started_at).total_seconds()
@@ -128,8 +187,16 @@ def pipeline_run_log(context: AssetExecutionContext, dbt_analytics: dict) -> dic
         dbt_tests_passed=bool(dbt_analytics["dbt_tests_passed"]),
         status="SUCCESS",
     )
-    context.log.info(f"Recorded ops.pipeline_runs row for run_id={context.run_id}")
-    return {"run_id": context.run_id, "duration_sec": duration_sec, "status": "SUCCESS"}
+    alert_summary = dispatch_alerts(duckdb_path=duckdb_path)
+    context.log.info(
+        f"Recorded ops.pipeline_runs row for run_id={context.run_id}; alerts={alert_summary}"
+    )
+    return {
+        "run_id": context.run_id,
+        "duration_sec": duration_sec,
+        "status": "SUCCESS",
+        "alerts": alert_summary,
+    }
 
 
 logpulse_pipeline_job = define_asset_job(
