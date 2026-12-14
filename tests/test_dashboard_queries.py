@@ -6,7 +6,7 @@ from pathlib import Path
 
 import duckdb
 
-from dashboard.queries import fetch_dashboard_snapshot
+from dashboard.queries import fetch_dashboard_snapshot, fetch_incident_traces
 from orchestration.pipeline_schedule import record_pipeline_run
 
 
@@ -50,6 +50,8 @@ def test_fetch_dashboard_snapshot_reads_kpis_chain_and_ops(tmp_path: Path):
             baseline_error_std DOUBLE,
             baseline_p95_mean DOUBLE,
             baseline_p95_std DOUBLE,
+            is_error_anomaly BOOLEAN,
+            is_latency_anomaly BOOLEAN,
             is_anomaly BOOLEAN
         )
         """
@@ -82,10 +84,10 @@ def test_fetch_dashboard_snapshot_reads_kpis_chain_and_ops(tmp_path: Path):
             con.execute(
                 """
                 INSERT INTO main_gold.anomalies VALUES (
-                    ?, ?, 60, ?, ?, ?, 120.0, 0.01, 0.01, 100.0, 15.0, ?
+                    ?, ?, 60, ?, ?, ?, 120.0, 0.01, 0.01, 100.0, 15.0, ?, FALSE, ?
                 )
                 """,
-                [svc, ts, err_cnt, own_cnt if svc == "payments" else 0, rate, is_anom],
+                [svc, ts, err_cnt, own_cnt if svc == "payments" else 0, rate, is_anom, is_anom],
             )
 
     con.execute(
@@ -109,16 +111,54 @@ def test_fetch_dashboard_snapshot_reads_kpis_chain_and_ops(tmp_path: Path):
         rows_rejected=1,
         dbt_tests_passed=True,
         status="SUCCESS",
+        dbt_tests_passed_count=34,
+        dbt_tests_total_count=34,
     )
 
     snap = fetch_dashboard_snapshot(db_path, window_minutes=30)
     assert snap["has_data"] is True
     assert snap["kpis"]["events_per_sec"] == 3.0  # 180 reqs in latest minute / 60s
+    assert snap["kpis"]["latest_reqs"] == 180
     assert snap["kpis"]["p95_delta_ms"] == 0.0  # max(120) vs prior per-min max(120)
     assert snap["kpis"]["open_incidents"] == 1
+    assert snap["kpis"]["closed_incidents"] == 0
     assert len(snap["service_chain"]) == 3
     payments_node = [n for n in snap["service_chain"] if n["service"] == "payments"][0]
     assert payments_node["state"] == "Failing (Root)"
     assert snap["ops"]["dbt_tests_passed"] is True
+    assert snap["ops"]["dbt_tests_passed_count"] == 34
+    assert snap["ops"]["dbt_tests_total_count"] == 34
     assert snap["ops"]["rows_processed_total"] == 180
     assert snap["ops"]["rejected_pct"] == 0.55  # 1 / (180 + 1) = 0.55%
+
+
+def test_fetch_incident_traces_returns_single_root_trace_ordered(tmp_path: Path):
+    db_path = tmp_path / "trace_test.duckdb"
+    con = duckdb.connect(str(db_path))
+    con.execute("CREATE SCHEMA main_silver")
+    con.execute(
+        """
+        CREATE TABLE main_silver.stg_logs (
+            ts TIMESTAMPTZ, minute_ts TIMESTAMPTZ, service VARCHAR,
+            level VARCHAR, status INTEGER, latency_ms INTEGER,
+            trace_id VARCHAR, msg VARCHAR
+        )
+        """
+    )
+    t0 = datetime(2026, 12, 13, 12, 0, 0, tzinfo=timezone.utc)
+    # Insert trace 'tr-err' in reverse order to verify gateway -> orders -> payments ordering
+    for svc, status, lat, msg in (
+        ("payments", 500, 40, "Upstream returned 503 for user 1"),
+        ("orders", 502, 85, "Downstream call failed"),
+        ("gateway", 502, 120, "Downstream call failed"),
+    ):
+        con.execute(
+            "INSERT INTO main_silver.stg_logs VALUES (?, ?, ?, 'ERROR', ?, ?, 'tr-err', ?)",
+            [t0, t0, svc, status, lat, msg],
+        )
+    con.execute("INSERT INTO main_silver.stg_logs VALUES (?, ?, 'payments', 'INFO', 200, 30, 'tr-ok', 'ok')", [t0, t0])
+    con.close()
+
+    df = fetch_incident_traces(db_path, t0, t0, root_service="payments", anomaly_kind="error_burst")
+    assert df["trace_id"].unique().tolist() == ["tr-err"]
+    assert df["service"].tolist() == ["gateway", "orders", "payments"]

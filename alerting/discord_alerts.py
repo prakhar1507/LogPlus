@@ -5,6 +5,7 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import duckdb
 import httpx
@@ -15,6 +16,15 @@ INCIDENT_COLS = (
     "incident_id", "status", "root_service", "affected_services", "anomaly_kind",
     "severity", "start_ts", "end_ts", "peak_error_rate", "peak_p95_latency_ms", "top_fingerprint",
 )
+
+
+def _format_ist(ts: Any) -> str:
+    if isinstance(ts, str):
+        ts = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    if isinstance(ts, datetime):
+        dt = ts.replace(tzinfo=timezone.utc) if ts.tzinfo is None else ts
+        return dt.astimezone(ZoneInfo("Asia/Kolkata")).strftime("%Y-%m-%d %H:%M IST")
+    return str(ts)
 
 
 def build_discord_payload(inc: dict[str, Any], event_type: str) -> dict[str, Any]:
@@ -32,7 +42,7 @@ def build_discord_payload(inc: dict[str, Any], event_type: str) -> dict[str, Any
         ("Severity", sev, True),
         ("Peak Error Rate", f"{inc['peak_error_rate'] * 100:.1f}%", True),
         ("Peak p95 Latency", f"{inc['peak_p95_latency_ms']:.0f} ms", True),
-        ("Started (UTC)", str(inc["start_ts"]), True),
+        ("Started (IST)", _format_ist(inc["start_ts"]), True),
         ("Top Error Fingerprint", f"`{inc['top_fingerprint']}`", False),
     ]
     return {

@@ -36,12 +36,15 @@ def test_record_pipeline_run_writes_ops_table(tmp_path: Path):
         rows_rejected=5,
         dbt_tests_passed=True,
         status="SUCCESS",
+        dbt_tests_passed_count=34,
+        dbt_tests_total_count=34,
     )
 
     con = duckdb.connect(str(db_path), read_only=True)
     row = con.execute(
-        "SELECT run_id, rows_processed, rows_rejected, rejected_pct, dbt_tests_passed, status FROM ops.pipeline_runs"
+        "SELECT run_id, rows_processed, rows_rejected, rejected_pct, dbt_tests_passed, "
+        "dbt_tests_passed_count, dbt_tests_total_count, status FROM ops.pipeline_runs"
     ).fetchone()
     con.close()
 
-    assert row == ("run-001", 995, 5, 0.5, True, "SUCCESS")
+    assert row == ("run-001", 995, 5, 0.5, True, 34, 34, "SUCCESS")

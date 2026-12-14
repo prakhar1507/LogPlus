@@ -17,7 +17,7 @@ WITH flagged AS (
         is_error_anomaly,
         is_latency_anomaly,
         LAG(minute_ts) OVER (PARTITION BY service ORDER BY minute_ts) AS prev_ts,
-        max(minute_ts) OVER () AS latest_minute
+        (SELECT max(minute_ts) FROM {{ ref('anomalies') }}) AS latest_minute
     FROM {{ ref('anomalies') }}
     WHERE is_anomaly = TRUE
 ),

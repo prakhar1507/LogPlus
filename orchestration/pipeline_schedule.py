@@ -37,6 +37,20 @@ def _dbt_executable() -> str:
     return str(candidate) if candidate.exists() else "dbt"
 
 
+def _parse_dbt_test_counts(dbt_dir: Path) -> tuple[int, int]:
+    """Read transforms/target/run_results.json and return (passed, total) dbt tests."""
+    results_path = dbt_dir / "target" / "run_results.json"
+    if not results_path.exists():
+        return 0, 0
+    try:
+        data = json.loads(results_path.read_text(encoding="utf-8"))
+        tests = [r for r in data.get("results", []) if str(r.get("unique_id", "")).startswith("test.")]
+        passed = sum(1 for r in tests if r.get("status") == "pass")
+        return passed, len(tests)
+    except Exception:
+        return 0, 0
+
+
 def record_pipeline_run(
     duckdb_path: Path,
     run_id: str,
@@ -47,6 +61,8 @@ def record_pipeline_run(
     rows_rejected: int,
     dbt_tests_passed: bool,
     status: str,
+    dbt_tests_passed_count: int = 0,
+    dbt_tests_total_count: int = 0,
 ) -> None:
     """Create ops.pipeline_runs if needed and insert one run summary row."""
     duckdb_path.parent.mkdir(parents=True, exist_ok=True)
@@ -67,18 +83,26 @@ def record_pipeline_run(
                 rows_rejected BIGINT,
                 rejected_pct DOUBLE,
                 dbt_tests_passed BOOLEAN,
+                dbt_tests_passed_count INTEGER DEFAULT 0,
+                dbt_tests_total_count INTEGER DEFAULT 0,
                 status VARCHAR
             )
             """
+        )
+        con.execute(
+            "ALTER TABLE ops.pipeline_runs ADD COLUMN IF NOT EXISTS dbt_tests_passed_count INTEGER DEFAULT 0"
+        )
+        con.execute(
+            "ALTER TABLE ops.pipeline_runs ADD COLUMN IF NOT EXISTS dbt_tests_total_count INTEGER DEFAULT 0"
         )
         con.execute(
             """
             INSERT OR REPLACE INTO ops.pipeline_runs (
                 run_id, started_at, finished_at, duration_sec,
                 rows_processed, rows_rejected, rejected_pct,
-                dbt_tests_passed, status
+                dbt_tests_passed, dbt_tests_passed_count, dbt_tests_total_count, status
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
                 run_id,
@@ -89,6 +113,8 @@ def record_pipeline_run(
                 rows_rejected,
                 rejected_pct,
                 dbt_tests_passed,
+                dbt_tests_passed_count,
+                dbt_tests_total_count,
                 status,
             ],
         )
@@ -126,7 +152,13 @@ def dbt_analytics(context: AssetExecutionContext, bronze_logs: dict) -> dict:
     has_parquet = raw_dir.exists() and any(raw_dir.rglob("*.parquet"))
     if not has_parquet:
         context.log.warning(f"No Bronze Parquet files under {raw_dir}; skipping dbt build.")
-        return {**bronze_logs, "dbt_tests_passed": True, "dbt_skipped": True}
+        return {
+            **bronze_logs,
+            "dbt_tests_passed": True,
+            "dbt_tests_passed_count": 0,
+            "dbt_tests_total_count": 0,
+            "dbt_skipped": True,
+        }
 
     env = os.environ.copy()
     duckdb_path = Path(
@@ -158,9 +190,12 @@ def dbt_analytics(context: AssetExecutionContext, bronze_logs: dict) -> dict:
             context.log.error(proc.stderr[-2000:])
         raise RuntimeError(f"dbt build failed with exit code {proc.returncode}")
 
+    passed_count, total_count = _parse_dbt_test_counts(DBT_DIR)
     return {
         **bronze_logs,
         "dbt_tests_passed": True,
+        "dbt_tests_passed_count": passed_count,
+        "dbt_tests_total_count": total_count,
         "dbt_skipped": False,
         "dbt_duration_sec": dbt_sec,
     }
@@ -186,6 +221,8 @@ def pipeline_run_log(context: AssetExecutionContext, dbt_analytics: dict) -> dic
         rows_rejected=int(dbt_analytics["rows_rejected"]),
         dbt_tests_passed=bool(dbt_analytics["dbt_tests_passed"]),
         status="SUCCESS",
+        dbt_tests_passed_count=int(dbt_analytics.get("dbt_tests_passed_count", 0)),
+        dbt_tests_total_count=int(dbt_analytics.get("dbt_tests_total_count", 0)),
     )
     alert_summary = dispatch_alerts(duckdb_path=duckdb_path)
     context.log.info(

@@ -197,3 +197,39 @@ def test_incident_state_machine_and_correlation(tmp_path: Path):
     assert inc2[5].minute == 53
     assert inc2[6].minute == 55
     assert inc2[7] == "Latency spike (no error burst)"
+
+
+def test_latest_incident_closes_after_five_quiet_minutes(tmp_path: Path):
+    """When the latest incident is followed by >= 5 quiet minutes, it must auto-close."""
+    specs: list[tuple[int, str, int, int, int]] = []
+
+    # 15 healthy baseline minutes (0..14)
+    for m in range(15):
+        for svc in ("gateway", "orders", "payments"):
+            specs.append((m, svc, 30, 0, 50))
+
+    # 3 anomalous minutes (15..17) on payments
+    for m in (15, 16, 17):
+        specs.append((m, "payments", 30, 15, 50))
+        specs.append((m, "orders", 30, 0, 50))
+        specs.append((m, "gateway", 30, 0, 50))
+
+    # 5 quiet minutes (18..22) -> latest completed minute is 22; 22 - 17 = 5m -> CLOSED
+    for m in range(18, 23):
+        for svc in ("gateway", "orders", "payments"):
+            specs.append((m, svc, 30, 0, 50))
+
+    bronze_dir = _write_synthetic_bronze(tmp_path / "bronze", specs)
+    duckdb_path = tmp_path / "close_test.duckdb"
+    _run_dbt_build(bronze_dir, duckdb_path)
+
+    con = duckdb.connect(str(duckdb_path), read_only=True)
+    con.execute("SET TimeZone = 'UTC'")
+    rows = con.execute("SELECT status, root_service, start_ts, end_ts FROM main_gold.incidents").fetchall()
+    con.close()
+
+    assert len(rows) == 1
+    assert rows[0][0] == "CLOSED"
+    assert rows[0][1] == "payments"
+    assert rows[0][2].minute == 15
+    assert rows[0][3].minute == 17
