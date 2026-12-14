@@ -14,6 +14,7 @@ from typing import Any
 import altair as alt
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -53,6 +54,7 @@ SERVICE_ROLES = {"gateway": "Front Door", "orders": "Order Desk", "payments": "C
 SERVICE_COLORS = alt.Scale(domain=["payments", "orders", "gateway"], range=["#3B82F6", "#F59E0B", "#10B981"])
 SCENARIOS = ["Live (DuckDB)", "All Healthy", "Payments Outage", "Payments Slowdown", "Dagster Idle"]
 ISSUE_LABELS = {"error_burst": "Error Burst", "latency_spike": "Latency Spike", "both": "Error + Latency"}
+REFRESH_INTERVALS: dict[str, int | None] = {"30s": 30, "1m": 60, "2m": 120, "Off": None}
 
 
 @st.cache_data(ttl=60, show_spinner=False)
@@ -670,7 +672,105 @@ def _render_ops_tab(
             st.dataframe(d_disp, use_container_width=True, hide_index=True)
 
 
-def _render_dashboard(db_path: Path, window_minutes: int, scenario: str, tz_choice: str) -> None:
+def _render_refresh_strip(
+    latest_minute: Any, tz_name: str, tz_label: str, is_sim: bool, refresh_sec: int | None
+) -> None:
+    """Render the inline metadata + JS countdown pill + interval selector + Refresh button."""
+    latest_disp = _format_ts(latest_minute, tz_name, "%Y-%m-%d %H:%M")
+    c_meta, c_pill, c_sel, c_btn = st.columns([4.2, 4.2, 1.0, 1.2], vertical_alignment="center")
+
+    with c_meta:
+        st.caption(f"Latest completed minute ({tz_label}): {latest_disp} {tz_label} · Read-only DuckDB")
+
+    with c_pill:
+        paused = is_sim or refresh_sec is None
+        if paused:
+            dot_css = "background:#6B7280;"
+            text_html = (
+                "<span style='color:#9CA3AF;font-weight:600;'>Auto-refresh paused</span>"
+                " <span style='color:#4B5563;margin:0 4px;'>|</span> "
+                "<span style='color:#9CA3AF;'>Manual mode</span>"
+            )
+            bar_pct = 0
+            total_sec = 0
+            next_str = ""
+        else:
+            from zoneinfo import ZoneInfo
+
+            next_dt = datetime.now(ZoneInfo(tz_name)) + timedelta(seconds=refresh_sec)
+            next_str = next_dt.strftime(f"%b %d, %H:%M:%S {tz_label}")
+            mins, secs = divmod(refresh_sec, 60)
+            dot_css = "background:#3B82F6;animation:lp-pulse 1.5s infinite;"
+            text_html = (
+                f"<span style='color:#E5E7EB;font-weight:600;'>Refreshing in "
+                f"<span id='lp-cd'>{mins:02d}:{secs:02d}</span></span>"
+                " <span style='color:#4B5563;margin:0 4px;'>|</span> "
+                f"<span style='color:#9CA3AF;'>Next: {next_str}</span>"
+            )
+            bar_pct = 100
+            total_sec = refresh_sec
+
+        html_doc = f"""
+        <!DOCTYPE html><html><head><style>
+        html,body{{margin:0;padding:0;background:transparent;font-family:system-ui,-apple-system,sans-serif;}}
+        @keyframes lp-pulse{{0%,100%{{opacity:1;}}50%{{opacity:0.35;}}}}
+        .card{{
+            background:#181B20;border:1px solid #2A2F3A;border-radius:8px;
+            padding:6px 12px 8px 12px;position:relative;overflow:hidden;
+            display:flex;align-items:center;gap:8px;font-size:12px;line-height:1.2;
+        }}
+        .dot{{width:8px;height:8px;border-radius:50%;flex-shrink:0;{dot_css}}}
+        .bar{{
+            position:absolute;left:0;bottom:0;height:2px;background:#3B82F6;
+            width:{bar_pct}%;transition:width 0.9s linear;
+        }}
+        </style></head><body>
+        <div class='card'>
+            <span class='dot'></span>
+            <div>{text_html}</div>
+            <div id='lp-bar' class='bar'></div>
+        </div>
+        <script>
+        (function(){{
+            var total = {total_sec};
+            if (!total) return;
+            var rem = total;
+            var cd = document.getElementById('lp-cd');
+            var bar = document.getElementById('lp-bar');
+            setInterval(function(){{
+                rem = Math.max(0, rem - 1);
+                var m = String(Math.floor(rem / 60)).padStart(2, '0');
+                var s = String(rem % 60).padStart(2, '0');
+                if (cd) cd.textContent = m + ':' + s;
+                if (bar) bar.style.width = ((rem / total) * 100) + '%';
+            }}, 1000);
+        }})();
+        </script></body></html>
+        """
+        components.html(html_doc, height=42)
+
+    with c_sel:
+        selected = st.selectbox(
+            "Refresh Interval",
+            list(REFRESH_INTERVALS.keys()),
+            key="refresh_interval",
+            label_visibility="collapsed",
+        )
+        if st.session_state.get("_active_refresh_interval") != selected:
+            st.session_state["_active_refresh_interval"] = selected
+            st.rerun(scope="app")
+
+    with c_btn:
+        if st.button("↻ Refresh", use_container_width=True):
+            _cached_heavy_ops_stats.clear()
+            _cached_incident_traces.clear()
+            _cached_services_health.clear()
+            st.rerun(scope="app")
+
+
+def _render_dashboard(
+    db_path: Path, window_minutes: int, scenario: str, tz_choice: str, refresh_sec: int | None
+) -> None:
     tz_name, tz_label = _tz_info(tz_choice)
     is_sim = scenario != "Live (DuckDB)"
     if is_sim:
@@ -700,8 +800,7 @@ def _render_dashboard(db_path: Path, window_minutes: int, scenario: str, tz_choi
     chain, ops = snap["service_chain"], snap["ops"]
 
     _render_status_banner(inc_df, ops, is_sim=is_sim)
-    latest_disp = _format_ts(kpis["latest_minute"], tz_name, "%Y-%m-%d %H:%M")
-    st.caption(f"Latest completed minute ({tz_label}): {latest_disp} {tz_label} · Storage: UTC")
+    _render_refresh_strip(kpis["latest_minute"], tz_name, tz_label, is_sim=is_sim, refresh_sec=refresh_sec)
 
     left_col, right_col = st.columns([2, 1], gap="large")
 
@@ -805,8 +904,61 @@ def _render_dashboard(db_path: Path, window_minutes: int, scenario: str, tz_choi
                 .mark_line(strokeDash=[5, 4], strokeWidth=1.5, opacity=0.7)
                 .encode(x=x_enc, y=alt.Y("max(threshold):Q", title=y_title), color=alt.value("#EF4444"))
             )
+
+            chart_layers: list[alt.Chart] = []
+            if not inc_df.empty:
+                min_utc = pd.to_datetime(ts_df["minute_ts"], utc=True).min()
+                max_utc = pd.to_datetime(ts_df["minute_ts"], utc=True).max()
+                band_rows: list[dict[str, Any]] = []
+                for _, ir in inc_df.iterrows():
+                    s_utc = pd.to_datetime(ir["start_ts"], utc=True)
+                    e_utc = pd.to_datetime(ir["end_ts"], utc=True)
+                    if e_utc < min_utc or s_utc > max_utc:
+                        continue
+                    b_start = max(s_utc, min_utc)
+                    b_end = min(e_utc, max_utc)
+                    if b_start == b_end:
+                        b_end = b_end + pd.Timedelta(minutes=1)
+                    b_start_loc = b_start.tz_convert(tz_name)
+                    b_end_loc = b_end.tz_convert(tz_name)
+                    kind = str(ir["anomaly_kind"])
+                    band_rows.append(
+                        {
+                            "band_start": b_start_loc.tz_localize(None),
+                            "band_end": b_end_loc.tz_localize(None),
+                            "band_color": "#F59E0B" if kind == "latency_spike" else "#EF4444",
+                            "Severity": str(ir["severity"]),
+                            "Root Cause": str(ir["root_service"]),
+                            "Issue Type": ISSUE_LABELS.get(kind, kind),
+                            "Status": str(ir["status"]),
+                            "Start": b_start_loc.strftime(f"%b %d, %H:%M {tz_label}"),
+                            "End": b_end_loc.strftime(f"%b %d, %H:%M {tz_label}"),
+                        }
+                    )
+                if band_rows:
+                    bands_df = pd.DataFrame(band_rows)
+                    for hex_col in bands_df["band_color"].unique():
+                        sub_bands = bands_df[bands_df["band_color"] == hex_col]
+                        chart_layers.append(
+                            alt.Chart(sub_bands)
+                            .mark_rect(opacity=0.14, color=hex_col)
+                            .encode(
+                                x=alt.X("band_start:T"),
+                                x2=alt.X2("band_end:T"),
+                                tooltip=[
+                                    alt.Tooltip("Severity:N"),
+                                    alt.Tooltip("Root Cause:N"),
+                                    alt.Tooltip("Issue Type:N"),
+                                    alt.Tooltip("Status:N"),
+                                    alt.Tooltip("Start:N"),
+                                    alt.Tooltip("End:N"),
+                                ],
+                            )
+                        )
+
+            chart_layers.extend([lines, thresh])
             st.altair_chart(
-                (lines + thresh).properties(
+                alt.layer(*chart_layers).properties(
                     height=220, title=f"Last {window_minutes}m — {metric_choice} (dashed = 3σ threshold)"
                 ),
                 use_container_width=True,
@@ -1010,22 +1162,25 @@ def main() -> None:
         scenario = st.segmented_control("View Mode", SCENARIOS, default="Live (DuckDB)", label_visibility="collapsed")
         scenario = scenario or "Live (DuckDB)"
 
+    st.session_state.setdefault("refresh_interval", "1m")
+    st.session_state.setdefault("_active_refresh_interval", st.session_state["refresh_interval"])
+    refresh_sec = REFRESH_INTERVALS[st.session_state["refresh_interval"]]
+
     with st.sidebar:
         st.header("Controls")
         window_minutes = st.slider("Chart Window (minutes)", min_value=15, max_value=120, value=30, step=15)
         tz_choice = st.radio("Display Timezone", ["IST", "UTC"], index=0, horizontal=True)
-        auto_refresh = st.checkbox("Auto-refresh every 2m", value=True)
 
     db_path = DEFAULT_DB
-    if auto_refresh and scenario == "Live (DuckDB)":
+    if refresh_sec is not None and scenario == "Live (DuckDB)":
 
-        @st.fragment(run_every="2m")
+        @st.fragment(run_every=refresh_sec)
         def _live_view() -> None:
-            _render_dashboard(db_path, window_minutes, scenario, tz_choice)
+            _render_dashboard(db_path, window_minutes, scenario, tz_choice, refresh_sec)
 
         _live_view()
     else:
-        _render_dashboard(db_path, window_minutes, scenario, tz_choice)
+        _render_dashboard(db_path, window_minutes, scenario, tz_choice, refresh_sec)
 
 
 if __name__ == "__main__":
